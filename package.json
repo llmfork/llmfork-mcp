@@ -1,0 +1,58 @@
+{
+  "name": "@llmfork/mcp-server",
+  "mcpName": "io.github.llmfork/llmfork-mcp",
+  "version": "0.1.0",
+  "description": "Official Model Context Protocol (MCP) server for LLMFork — inspect 47 frontier & ZDR models, calculate BigInt KV-cache savings, check live gateway status, and run zero-cost dry-run diagnostics",
+  "type": "module",
+  "license": "MIT",
+  "author": "LLMFork <ops@llmfork.com>",
+  "homepage": "https://llmfork.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/llmfork/llmfork-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/llmfork/llmfork-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "llmfork",
+    "llm-gateway",
+    "anthropic",
+    "openai",
+    "deepseek",
+    "kv-cache",
+    "claude-code",
+    "cursor",
+    "ai-agents"
+  ],
+  "bin": {
+    "llmfork-mcp": "./dist/cli.js"
+  },
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "smithery.yaml",
+    "glama.json",
+    "server.json"
+  ],
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.2"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "start": "node dist/cli.js",
+    "prepublishOnly": "npm run build"
+  }
+}

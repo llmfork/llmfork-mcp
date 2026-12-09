@@ -1,0 +1,25 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      LLMFORK_API_KEY:
+        type: string
+        title: LLMFork Virtual API Key
+        description: Optional sk-lfrk-v1-... key for zero-cost llmfork/ping dry-run checks.
+      LLMFORK_SITE_URL:
+        type: string
+        default: https://llmfork.com
+      LLMFORK_API_URL:
+        type: string
+        default: https://api.llmfork.com
+  commandFunction: |-
+    (config) => ({
+      command: 'npx',
+      args: ['-y', '@llmfork/mcp-server'],
+      env: {
+        ...(config.LLMFORK_API_KEY ? { LLMFORK_API_KEY: config.LLMFORK_API_KEY } : {}),
+        ...(config.LLMFORK_SITE_URL ? { LLMFORK_SITE_URL: config.LLMFORK_SITE_URL } : {}),
+        ...(config.LLMFORK_API_URL ? { LLMFORK_API_URL: config.LLMFORK_API_URL } : {})
+      }
+    })

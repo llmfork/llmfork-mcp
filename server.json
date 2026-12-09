@@ -1,0 +1,43 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
+  "name": "io.github.llmfork/llmfork-mcp",
+  "description": "LLMFork MCP: list 47 models, estimate BigInt cache savings, $0.00 ping, gateway status",
+  "repository": {
+    "url": "https://github.com/llmfork/llmfork-mcp",
+    "source": "github"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@llmfork/mcp-server",
+      "version": "0.1.0",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "LLMFORK_API_KEY",
+          "description": "Optional LLMFork virtual API key (sk-lfrk-v1-...) for llmfork_ping dry-run checks.",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": true
+        },
+        {
+          "name": "LLMFORK_SITE_URL",
+          "description": "LLMFork storefront and catalog base URL (default: https://llmfork.com).",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        },
+        {
+          "name": "LLMFORK_API_URL",
+          "description": "LLMFork inference gateway base URL (default: https://api.llmfork.com).",
+          "isRequired": false,
+          "format": "string",
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
