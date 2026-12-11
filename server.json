@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.llmfork/llmfork-mcp",
-  "description": "LLMFork MCP: list 47 models, estimate BigInt cache savings, $0.00 ping, gateway status",
+  "description": "LLMFork MCP: list 51 models, estimate BigInt cache savings, $0.00 ping, gateway status",
   "repository": {
     "url": "https://github.com/llmfork/llmfork-mcp",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@llmfork/mcp-server",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "transport": {
         "type": "stdio"
       },

@@ -1,8 +1,8 @@
 {
   "name": "@llmfork/mcp-server",
   "mcpName": "io.github.llmfork/llmfork-mcp",
-  "version": "0.1.0",
-  "description": "Official Model Context Protocol (MCP) server for LLMFork — inspect 47 frontier & ZDR models, calculate BigInt KV-cache savings, check live gateway status, and run zero-cost dry-run diagnostics",
+  "version": "0.1.1",
+  "description": "Official Model Context Protocol (MCP) server for LLMFork — inspect 51 frontier & ZDR models, calculate BigInt cache savings, check live gateway status, and run zero-cost dry-run diagnostics",
   "type": "module",
   "license": "MIT",
   "author": "LLMFork <ops@llmfork.com>",

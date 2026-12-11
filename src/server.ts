@@ -3,7 +3,7 @@ import { LlmforkClient, sanitizeSecret, type LlmforkClientConfig } from './clien
 import { estimateSessionSavings, formatUusd, type CatalogModel } from './pricing.js';
 
 export const SERVER_NAME = '@llmfork/mcp-server';
-export const SERVER_VERSION = '0.1.0';
+export const SERVER_VERSION = '0.1.1';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 
@@ -34,7 +34,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'llmfork_list_models',
     description:
-      'List and filter the 47 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
+      'List and filter the 51 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,9 +61,9 @@ const TOOL_DEFINITIONS = [
         limit: {
           type: 'integer',
           minimum: 1,
-          maximum: 47,
+          maximum: 51,
           default: 20,
-          description: 'Maximum number of models to return (1..47, default 20).',
+          description: 'Maximum number of models to return (1..51, default 20).',
         },
       },
       additionalProperties: false,
@@ -158,7 +158,7 @@ const RESOURCE_DEFINITIONS = [
   {
     uri: 'llmfork://models.json',
     name: 'llmfork-models-json',
-    description: 'Live LLMFork curated 47-model catalog JSON',
+    description: 'Live LLMFork curated 51-model catalog JSON',
     mimeType: 'application/json',
   },
 ] as const;
@@ -291,7 +291,7 @@ export function createMcpServer(deps: McpServerDeps = {}): McpServerInstance {
     if (!cachingRes.ok) return makeToolError(cachingRes.error);
     const searchRes = readOptionalString(args, 'search');
     if (!searchRes.ok) return makeToolError(searchRes.error);
-    const limitRes = readOptionalInt(args, 'limit', 1, 47, 20);
+    const limitRes = readOptionalInt(args, 'limit', 1, 51, 20);
     if (!limitRes.ok) return makeToolError(limitRes.error);
 
     const catalog = await client.fetchModelsCatalog();
