@@ -34,7 +34,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'llmfork_list_models',
     description:
-      'List and filter the 53 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
+      'List and filter the 59 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,9 +61,9 @@ const TOOL_DEFINITIONS = [
         limit: {
           type: 'integer',
           minimum: 1,
-          maximum: 53,
+          maximum: 59,
           default: 20,
-          description: 'Maximum number of models to return (1..53, default 20).',
+          description: 'Maximum number of models to return (1..59, default 20).',
         },
       },
       additionalProperties: false,
@@ -158,7 +158,7 @@ const RESOURCE_DEFINITIONS = [
   {
     uri: 'llmfork://models.json',
     name: 'llmfork-models-json',
-    description: 'Live LLMFork curated 53-model catalog JSON',
+    description: 'Live LLMFork curated 59-model catalog JSON',
     mimeType: 'application/json',
   },
 ] as const;
@@ -291,7 +291,7 @@ export function createMcpServer(deps: McpServerDeps = {}): McpServerInstance {
     if (!cachingRes.ok) return makeToolError(cachingRes.error);
     const searchRes = readOptionalString(args, 'search');
     if (!searchRes.ok) return makeToolError(searchRes.error);
-    const limitRes = readOptionalInt(args, 'limit', 1, 53, 20);
+    const limitRes = readOptionalInt(args, 'limit', 1, 59, 20);
     if (!limitRes.ok) return makeToolError(limitRes.error);
 
     const catalog = await client.fetchModelsCatalog();
