@@ -1,9 +1,16 @@
 import readline from 'node:readline';
 import { LlmforkClient, sanitizeSecret, type LlmforkClientConfig } from './client.js';
-import { estimateSessionSavings, formatUusd, type CatalogModel } from './pricing.js';
+import {
+  estimateSessionSavings,
+  formatBpsAsPercent,
+  formatUusd,
+  parseMultiplierToE6,
+  parseUsdPer1mToUusd,
+  type CatalogModel,
+} from './pricing.js';
 
 export const SERVER_NAME = '@llmfork/mcp-server';
-export const SERVER_VERSION = '0.1.1';
+export const SERVER_VERSION = '0.1.2';
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(['2025-06-18', '2025-03-26', '2024-11-05']);
 const DEFAULT_PROTOCOL_VERSION = '2025-03-26';
 
@@ -34,7 +41,7 @@ const TOOL_DEFINITIONS = [
   {
     name: 'llmfork_list_models',
     description:
-      'List and filter the 59 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
+      'List and filter the 62 curated frontier & ZDR models on LLMFork with retail USD rates per 1M tokens, prompt cache multipliers, long-context cliff thresholds, and spec URLs.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -61,9 +68,9 @@ const TOOL_DEFINITIONS = [
         limit: {
           type: 'integer',
           minimum: 1,
-          maximum: 59,
+          maximum: 62,
           default: 20,
-          description: 'Maximum number of models to return (1..59, default 20).',
+          description: 'Maximum number of models to return (1..62, default 20).',
         },
       },
       additionalProperties: false,
@@ -146,6 +153,47 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'llmfork_compare_models',
+    description:
+      'Compare two curated LLMFork models side-by-side in exact BigInt microdollars (0% vs cached single-turn cost, context cliff thresholds, repeated-input cache discount vs all-in turn savings, and dynamic comparator URL).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        modelA: {
+          type: 'string',
+          description: 'Canonical ID for the first model (e.g. deepseek/deepseek-v4.1-flash-1214).',
+        },
+        modelB: {
+          type: 'string',
+          description: 'Canonical ID for the second model (e.g. mistralai/mistral-5-flash).',
+        },
+        inputTokens: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10000000,
+          default: 100000,
+          description: 'Prompt input tokens per single turn (default 100000).',
+        },
+        outputTokens: {
+          type: 'integer',
+          minimum: 1,
+          maximum: 10000000,
+          default: 5000,
+          description: 'Output tokens generated per single turn (default 5000).',
+        },
+        cacheHitPct: {
+          type: 'integer',
+          minimum: 0,
+          maximum: 100,
+          default: 85,
+          description: 'Share of input tokens served from prompt cache (0..100, default 85).',
+        },
+      },
+      required: ['modelA', 'modelB'],
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const RESOURCE_DEFINITIONS = [
@@ -158,7 +206,7 @@ const RESOURCE_DEFINITIONS = [
   {
     uri: 'llmfork://models.json',
     name: 'llmfork-models-json',
-    description: 'Live LLMFork curated 59-model catalog JSON',
+    description: 'Live LLMFork curated 62-model catalog JSON',
     mimeType: 'application/json',
   },
 ] as const;
@@ -169,6 +217,382 @@ function jsonRpcResult(id: string | number | null, result: unknown): string {
 
 function jsonRpcError(id: string | number | null, error: JsonRpcErrorPayload): string {
   return JSON.stringify({ jsonrpc: '2.0', id, error });
+}
+
+const E6_SCALE = 1_000_000n;
+const E12_SCALE = 1_000_000_000_000n;
+const BPS_SCALE = 10_000n;
+const MIN_SAFE_INT_BIG = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_INT_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const INTEGER_TOKEN_RE = /^-?(?:0|[1-9]\d*)$/;
+const INVALID_NUMERIC_SENTINEL = Object.freeze({ __invalidNumeric: true });
+const MAX_JSON_DEPTH = 64;
+
+function divRoundHalfUp(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) {
+    throw new Error('Division by non-positive denominator');
+  }
+  if (numerator >= 0n) {
+    return (numerator + denominator / 2n) / denominator;
+  }
+  const absNum = -numerator;
+  return -((absNum + denominator / 2n) / denominator);
+}
+
+class JsonRpcSafeParser {
+  private readonly text: string;
+  private pos = 0;
+
+  constructor(text: string) {
+    this.text = text;
+  }
+
+  parseRoot(): unknown {
+    this.skipWs();
+    if (this.pos >= this.text.length) {
+      throw new Error('Unexpected end of JSON input');
+    }
+    const val = this.parseValue(0);
+    this.skipWs();
+    if (this.pos !== this.text.length) {
+      throw new Error(`Unexpected trailing token at position ${this.pos}`);
+    }
+    return val;
+  }
+
+  private skipWs(): void {
+    while (this.pos < this.text.length) {
+      const c = this.text.charCodeAt(this.pos);
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+        this.pos += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  private parseValue(depth: number): unknown {
+    this.skipWs();
+    if (this.pos >= this.text.length) {
+      throw new Error('Unexpected end of JSON input');
+    }
+    const ch = this.text.charCodeAt(this.pos);
+    if (ch === 0x7b) return this.parseObject(depth + 1);
+    if (ch === 0x5b) return this.parseArray(depth + 1);
+    if (ch === 0x22) return this.parseString();
+    if (ch === 0x74) return this.parseLiteral('true', true);
+    if (ch === 0x66) return this.parseLiteral('false', false);
+    if (ch === 0x6e) return this.parseLiteral('null', null);
+    if (ch === 0x2d || (ch >= 0x30 && ch <= 0x39)) return this.parseNumber();
+    throw new Error(`Unexpected token at position ${this.pos}`);
+  }
+
+  private parseLiteral<T extends boolean | null>(lit: string, value: T): T {
+    if (this.text.slice(this.pos, this.pos + lit.length) !== lit) {
+      throw new Error(`Invalid literal at position ${this.pos}`);
+    }
+    this.pos += lit.length;
+    return value;
+  }
+
+  private parseObject(depth: number): Record<string, unknown> {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new Error(`JSON nesting depth exceeds ${MAX_JSON_DEPTH}`);
+    }
+    this.pos += 1;
+    this.skipWs();
+    const out: Record<string, unknown> = {};
+    if (this.text.charCodeAt(this.pos) === 0x7d) {
+      this.pos += 1;
+      return out;
+    }
+    while (true) {
+      this.skipWs();
+      if (this.text.charCodeAt(this.pos) !== 0x22) {
+        throw new Error(`Expected object key at position ${this.pos}`);
+      }
+      const key = this.parseString();
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        throw new Error(`Forbidden object key "${key}"`);
+      }
+      this.skipWs();
+      if (this.text.charCodeAt(this.pos) !== 0x3a) {
+        throw new Error(`Expected ':' at position ${this.pos}`);
+      }
+      this.pos += 1;
+      const val = this.parseValue(depth);
+      Object.defineProperty(out, key, {
+        value: val,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      this.skipWs();
+      const sep = this.text.charCodeAt(this.pos);
+      if (sep === 0x7d) {
+        this.pos += 1;
+        return out;
+      }
+      if (sep !== 0x2c) {
+        throw new Error(`Expected ',' or '}' at position ${this.pos}`);
+      }
+      this.pos += 1;
+    }
+  }
+
+  private parseArray(depth: number): unknown[] {
+    if (depth > MAX_JSON_DEPTH) {
+      throw new Error(`JSON nesting depth exceeds ${MAX_JSON_DEPTH}`);
+    }
+    this.pos += 1;
+    this.skipWs();
+    const arr: unknown[] = [];
+    if (this.text.charCodeAt(this.pos) === 0x5d) {
+      this.pos += 1;
+      return arr;
+    }
+    while (true) {
+      arr.push(this.parseValue(depth));
+      this.skipWs();
+      const sep = this.text.charCodeAt(this.pos);
+      if (sep === 0x5d) {
+        this.pos += 1;
+        return arr;
+      }
+      if (sep !== 0x2c) {
+        throw new Error(`Expected ',' or ']' at position ${this.pos}`);
+      }
+      this.pos += 1;
+    }
+  }
+
+  private parseString(): string {
+    this.pos += 1;
+    let out = '';
+    while (this.pos < this.text.length) {
+      const ch = this.text.charCodeAt(this.pos);
+      if (ch === 0x22) {
+        this.pos += 1;
+        return out;
+      }
+      if (ch < 0x20) {
+        throw new Error(`Unescaped control char at position ${this.pos}`);
+      }
+      if (ch === 0x5c) {
+        this.pos += 1;
+        const esc = this.text.charAt(this.pos);
+        this.pos += 1;
+        if (esc === '"' || esc === '\\' || esc === '/') out += esc;
+        else if (esc === 'b') out += '\b';
+        else if (esc === 'f') out += '\f';
+        else if (esc === 'n') out += '\n';
+        else if (esc === 'r') out += '\r';
+        else if (esc === 't') out += '\t';
+        else if (esc === 'u') {
+          const hex = this.text.slice(this.pos, this.pos + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+            throw new Error(`Invalid unicode escape at position ${this.pos}`);
+          }
+          this.pos += 4;
+          out += String.fromCharCode(parseInt(hex, 16));
+        } else {
+          throw new Error(`Invalid escape sequence at position ${this.pos}`);
+        }
+      } else {
+        out += this.text.charAt(this.pos);
+        this.pos += 1;
+      }
+    }
+    throw new Error('Unterminated JSON string');
+  }
+
+  private parseNumber(): number | typeof INVALID_NUMERIC_SENTINEL {
+    const start = this.pos;
+    if (this.text.charCodeAt(this.pos) === 0x2d) this.pos += 1;
+    if (this.text.charCodeAt(this.pos) === 0x30) {
+      this.pos += 1;
+    } else {
+      const d = this.text.charCodeAt(this.pos);
+      if (!(d >= 0x31 && d <= 0x39)) {
+        throw new Error(`Invalid number at position ${this.pos}`);
+      }
+      while (this.pos < this.text.length) {
+        const c = this.text.charCodeAt(this.pos);
+        if (c >= 0x30 && c <= 0x39) this.pos += 1;
+        else break;
+      }
+    }
+    if (this.pos < this.text.length && this.text.charCodeAt(this.pos) === 0x2e) {
+      this.pos += 1;
+      let fracDigits = 0;
+      while (this.pos < this.text.length) {
+        const c = this.text.charCodeAt(this.pos);
+        if (c >= 0x30 && c <= 0x39) {
+          this.pos += 1;
+          fracDigits += 1;
+        } else {
+          break;
+        }
+      }
+      if (fracDigits === 0) throw new Error(`Invalid fractional number at position ${this.pos}`);
+    }
+    if (
+      this.pos < this.text.length &&
+      (this.text.charCodeAt(this.pos) === 0x65 || this.text.charCodeAt(this.pos) === 0x45)
+    ) {
+      this.pos += 1;
+      if (
+        this.pos < this.text.length &&
+        (this.text.charCodeAt(this.pos) === 0x2b || this.text.charCodeAt(this.pos) === 0x2d)
+      ) {
+        this.pos += 1;
+      }
+      let expDigits = 0;
+      while (this.pos < this.text.length) {
+        const c = this.text.charCodeAt(this.pos);
+        if (c >= 0x30 && c <= 0x39) {
+          this.pos += 1;
+          expDigits += 1;
+        } else {
+          break;
+        }
+      }
+      if (expDigits === 0) throw new Error(`Invalid exponent at position ${this.pos}`);
+    }
+    const raw = this.text.slice(start, this.pos);
+    if (!INTEGER_TOKEN_RE.test(raw)) {
+      return INVALID_NUMERIC_SENTINEL;
+    }
+    if (raw === '-0') return 0;
+    const asBig = BigInt(raw);
+    if (asBig < MIN_SAFE_INT_BIG || asBig > MAX_SAFE_INT_BIG) {
+      return INVALID_NUMERIC_SENTINEL;
+    }
+    return parseInt(raw, 10);
+  }
+}
+
+function parseJsonRpcMessage(raw: string): unknown {
+  return new JsonRpcSafeParser(raw).parseRoot();
+}
+
+interface ModelTurnComparison {
+  id: string;
+  name: string;
+  supportsPromptCaching: boolean;
+  cacheReadMultiplier: string;
+  longContextThresholdTokens: number | null;
+  cliffTriggered: boolean;
+  effectiveInputPer1mUusd: string;
+  effectiveOutputPer1mUusd: string;
+  uncachedTurnCostUusd: string;
+  uncachedTurnCostUsd: string;
+  cachedTurnCostUusd: string;
+  cachedTurnCostUsd: string;
+  repeatedInputCacheDiscountBps: string;
+  repeatedInputCacheDiscountPct: string;
+  allInTurnSavingsBps: string;
+  allInTurnSavingsPct: string;
+}
+
+function computeModelTurnComparison(
+  model: CatalogModel,
+  inputTokens: number,
+  outputTokens: number,
+  cacheHitPct: number,
+): ModelTurnComparison {
+  const inputBig = BigInt(inputTokens);
+  const outputBig = BigInt(outputTokens);
+  const cacheHitBig = BigInt(cacheHitPct);
+
+  const baseInPer1m = parseUsdPer1mToUusd(model.retail_input_per_1m_usd);
+  const baseOutPer1m = parseUsdPer1mToUusd(model.retail_output_per_1m_usd);
+  const cacheReadMultE6 = parseMultiplierToE6(model.cache_read_multiplier);
+  const longCtxInMultE6 = parseMultiplierToE6(model.long_context_input_multiplier);
+  const longCtxOutMultE6 = parseMultiplierToE6(model.long_context_output_multiplier);
+
+  const minCacheBig =
+    model.min_cache_tokens !== null && model.min_cache_tokens > 0
+      ? BigInt(model.min_cache_tokens)
+      : 0n;
+  const hasCliffSurcharge = longCtxInMultE6 > E6_SCALE || longCtxOutMultE6 > E6_SCALE;
+  const cliffTriggered =
+    model.long_context_threshold_tokens !== null &&
+    model.long_context_threshold_tokens > 0 &&
+    hasCliffSurcharge &&
+    inputTokens > model.long_context_threshold_tokens;
+
+  const effectiveInPer1m = cliffTriggered
+    ? divRoundHalfUp(baseInPer1m * longCtxInMultE6, E6_SCALE)
+    : baseInPer1m;
+  const effectiveOutPer1m = cliffTriggered
+    ? divRoundHalfUp(baseOutPer1m * longCtxOutMultE6, E6_SCALE)
+    : baseOutPer1m;
+
+  const uncachedTurnCostUusd = divRoundHalfUp(
+    inputBig * effectiveInPer1m + outputBig * effectiveOutPer1m,
+    E6_SCALE,
+  );
+
+  const candidateCachedInput =
+    model.supports_prompt_caching && cacheHitBig > 0n ? (inputBig * cacheHitBig) / 100n : 0n;
+  const cachingActive =
+    model.supports_prompt_caching &&
+    cacheHitBig > 0n &&
+    candidateCachedInput > 0n &&
+    candidateCachedInput >= minCacheBig;
+  const cachedInputBig = cachingActive ? candidateCachedInput : 0n;
+  const uncachedInputBig = inputBig - cachedInputBig;
+
+  const cachedTurnCostUusd = cachingActive
+    ? divRoundHalfUp(
+        cachedInputBig * effectiveInPer1m * cacheReadMultE6 +
+          uncachedInputBig * effectiveInPer1m * E6_SCALE +
+          outputBig * effectiveOutPer1m * E6_SCALE,
+        E12_SCALE,
+      )
+    : uncachedTurnCostUusd;
+
+  const rawDiscountBps = cachingActive
+    ? divRoundHalfUp((E6_SCALE - cacheReadMultE6) * BPS_SCALE, E6_SCALE)
+    : 0n;
+  const repeatedInputCacheDiscountBps = rawDiscountBps > 0n ? rawDiscountBps : 0n;
+
+  const savedUusd = uncachedTurnCostUusd - cachedTurnCostUusd;
+  const allInTurnSavingsBps =
+    uncachedTurnCostUusd > 0n ? divRoundHalfUp(savedUusd * BPS_SCALE, uncachedTurnCostUusd) : 0n;
+
+  return {
+    id: model.id,
+    name: model.name,
+    supportsPromptCaching: model.supports_prompt_caching,
+    cacheReadMultiplier: model.cache_read_multiplier,
+    longContextThresholdTokens: model.long_context_threshold_tokens,
+    cliffTriggered,
+    effectiveInputPer1mUusd: effectiveInPer1m.toString(),
+    effectiveOutputPer1mUusd: effectiveOutPer1m.toString(),
+    uncachedTurnCostUusd: uncachedTurnCostUusd.toString(),
+    uncachedTurnCostUsd: formatUusd(uncachedTurnCostUusd),
+    cachedTurnCostUusd: cachedTurnCostUusd.toString(),
+    cachedTurnCostUsd: formatUusd(cachedTurnCostUusd),
+    repeatedInputCacheDiscountBps: repeatedInputCacheDiscountBps.toString(),
+    repeatedInputCacheDiscountPct: formatBpsAsPercent(repeatedInputCacheDiscountBps),
+    allInTurnSavingsBps: allInTurnSavingsBps.toString(),
+    allInTurnSavingsPct: formatBpsAsPercent(allInTurnSavingsBps),
+  };
+}
+
+function formatCompareCliffCell(comp: ModelTurnComparison, model: CatalogModel): string {
+  if (comp.cliffTriggered) {
+    return `TRIGGERED (>${comp.longContextThresholdTokens})`;
+  }
+  const hasCliffSurcharge =
+    parseMultiplierToE6(model.long_context_input_multiplier) > E6_SCALE ||
+    parseMultiplierToE6(model.long_context_output_multiplier) > E6_SCALE;
+  if (comp.longContextThresholdTokens !== null && hasCliffSurcharge) {
+    return `Below (${comp.longContextThresholdTokens})`;
+  }
+  return comp.longContextThresholdTokens !== null ? 'Linear (flat 1.00x)' : 'Linear';
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -291,7 +715,7 @@ export function createMcpServer(deps: McpServerDeps = {}): McpServerInstance {
     if (!cachingRes.ok) return makeToolError(cachingRes.error);
     const searchRes = readOptionalString(args, 'search');
     if (!searchRes.ok) return makeToolError(searchRes.error);
-    const limitRes = readOptionalInt(args, 'limit', 1, 59, 20);
+    const limitRes = readOptionalInt(args, 'limit', 1, 62, 20);
     if (!limitRes.ok) return makeToolError(limitRes.error);
 
     const catalog = await client.fetchModelsCatalog();
@@ -442,13 +866,98 @@ export function createMcpServer(deps: McpServerDeps = {}): McpServerInstance {
     return makeToolSuccess(lines.join('\n'), status);
   }
 
+  async function handleCompareModels(args: Record<string, unknown>): Promise<McpToolResult> {
+    const modelARes = readOptionalString(args, 'modelA');
+    if (!modelARes.ok || !modelARes.value) {
+      return makeToolError(
+        modelARes.ok ? 'Argument "modelA" is required and must be non-empty' : modelARes.error,
+      );
+    }
+    const modelBRes = readOptionalString(args, 'modelB');
+    if (!modelBRes.ok || !modelBRes.value) {
+      return makeToolError(
+        modelBRes.ok ? 'Argument "modelB" is required and must be non-empty' : modelBRes.error,
+      );
+    }
+    const inputTokensRes = readOptionalInt(args, 'inputTokens', 1, 10_000_000, 100_000);
+    if (!inputTokensRes.ok) return makeToolError(inputTokensRes.error);
+    const outputTokensRes = readOptionalInt(args, 'outputTokens', 1, 10_000_000, 5_000);
+    if (!outputTokensRes.ok) return makeToolError(outputTokensRes.error);
+    const cacheHitPctRes = readOptionalInt(args, 'cacheHitPct', 0, 100, 85);
+    if (!cacheHitPctRes.ok) return makeToolError(cacheHitPctRes.error);
+
+    const catalog = await client.fetchModelsCatalog();
+    const matchedA = catalog.models.find((m) => m.id.toLowerCase() === modelARes.value!.toLowerCase());
+    if (!matchedA) {
+      const closeMatches = findCloseMatches(catalog.models, modelARes.value);
+      return makeToolError(
+        `Model "${modelARes.value}" was not found in the curated LLMFork catalog (${catalog.count} active models). Close matches: ${closeMatches.join(', ')}`,
+      );
+    }
+    const matchedB = catalog.models.find((m) => m.id.toLowerCase() === modelBRes.value!.toLowerCase());
+    if (!matchedB) {
+      const closeMatches = findCloseMatches(catalog.models, modelBRes.value);
+      return makeToolError(
+        `Model "${modelBRes.value}" was not found in the curated LLMFork catalog (${catalog.count} active models). Close matches: ${closeMatches.join(', ')}`,
+      );
+    }
+
+    const compA = computeModelTurnComparison(
+      matchedA,
+      inputTokensRes.value,
+      outputTokensRes.value,
+      cacheHitPctRes.value,
+    );
+    const compB = computeModelTurnComparison(
+      matchedB,
+      inputTokensRes.value,
+      outputTokensRes.value,
+      cacheHitPctRes.value,
+    );
+
+    const costDeltaUncached =
+      BigInt(compA.uncachedTurnCostUusd) - BigInt(compB.uncachedTurnCostUusd);
+    const costDeltaCached = BigInt(compA.cachedTurnCostUusd) - BigInt(compB.cachedTurnCostUusd);
+    const compareUrl = `https://llmfork.com/compare/custom?a=${encodeURIComponent(matchedA.id)}&b=${encodeURIComponent(matchedB.id)}`;
+    const disclosure =
+      'Cache discounts apply strictly to repeated prompt input tokens; output tokens bill at 1.00x.';
+
+    const table = [
+      `Model Comparison (${inputTokensRes.value} input / ${outputTokensRes.value} output tokens · ${cacheHitPctRes.value}% cache hit):`,
+      '',
+      '| Model ID | Uncached (0%) | Cached | Input Cache Discount | All-In Savings | Cliff |',
+      '| :--- | :--- | :--- | :--- | :--- | :--- |',
+      `| ${compA.id} | ${compA.uncachedTurnCostUsd} (${compA.uncachedTurnCostUusd} µUSD) | ${compA.cachedTurnCostUsd} (${compA.cachedTurnCostUusd} µUSD) | ${compA.repeatedInputCacheDiscountPct} | ${compA.allInTurnSavingsPct} | ${formatCompareCliffCell(compA, matchedA)} |`,
+      `| ${compB.id} | ${compB.uncachedTurnCostUsd} (${compB.uncachedTurnCostUusd} µUSD) | ${compB.cachedTurnCostUsd} (${compB.cachedTurnCostUusd} µUSD) | ${compB.repeatedInputCacheDiscountPct} | ${compB.allInTurnSavingsPct} | ${formatCompareCliffCell(compB, matchedB)} |`,
+      '',
+      `- Delta (A - B) uncached: ${formatUusd(costDeltaUncached)} (${costDeltaUncached.toString()} µUSD)`,
+      `- Delta (A - B) cached: ${formatUusd(costDeltaCached)} (${costDeltaCached.toString()} µUSD)`,
+      `- Interactive comparator: ${compareUrl}`,
+      `- Note: ${disclosure}`,
+    ].join('\n');
+
+    return makeToolSuccess(table, {
+      inputTokens: inputTokensRes.value,
+      outputTokens: outputTokensRes.value,
+      cacheHitPct: cacheHitPctRes.value,
+      modelA: compA,
+      modelB: compB,
+      costDeltaUncachedUusd: costDeltaUncached.toString(),
+      costDeltaUncachedUsd: formatUusd(costDeltaUncached),
+      costDeltaCachedUusd: costDeltaCached.toString(),
+      costDeltaCachedUsd: formatUusd(costDeltaCached),
+      compareUrl,
+      disclosure,
+    });
+  }
+
   async function handleMessage(rawLine: string): Promise<string | null> {
     const trimmed = rawLine.trim();
     if (!trimmed) return null;
 
     let parsed: unknown;
     try {
-      parsed = JSON.parse(trimmed);
+      parsed = parseJsonRpcMessage(trimmed);
     } catch {
       return jsonRpcError(null, { code: -32700, message: 'Parse error: invalid JSON' });
     }
@@ -544,6 +1053,8 @@ export function createMcpServer(deps: McpServerDeps = {}): McpServerInstance {
             result = await handlePing(toolArgs);
           } else if (toolName === 'llmfork_gateway_status') {
             result = await handleGatewayStatus();
+          } else if (toolName === 'llmfork_compare_models') {
+            result = await handleCompareModels(toolArgs);
           } else {
             return jsonRpcError(id, {
               code: -32602,

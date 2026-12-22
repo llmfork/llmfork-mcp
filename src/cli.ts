@@ -16,7 +16,7 @@ function printHelp(): void {
     '  LLMFORK_SITE_URL  Storefront base URL (default: https://llmfork.com)',
     '  LLMFORK_API_URL   Gateway base URL (default: https://api.llmfork.com)',
     '',
-    'Tools: llmfork_list_models, llmfork_estimate_savings, llmfork_ping, llmfork_gateway_status',
+    'Tools: llmfork_list_models, llmfork_estimate_savings, llmfork_compare_models, llmfork_ping, llmfork_gateway_status',
     'Resources: llmfork://llms.txt, llmfork://models.json',
     '',
   ].join('\n');
